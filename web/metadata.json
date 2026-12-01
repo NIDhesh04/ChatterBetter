@@ -1,0 +1,6 @@
+{
+  "name": "ChatterBetter",
+  "description": "Multi-tenant real-time voice intelligence and Auto-QA platform for English and Hinglish contact-center operations.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
