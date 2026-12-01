@@ -328,6 +328,12 @@ func (h *Hub) readPump(
 	}
 
 	failProtocol := func(closeCode int, errCode, message string, seqID *uint32) {
+		logger.Warn(
+			"ws_protocol_error",
+			slog.String("code", errCode),
+			slog.String("message", message),
+			slog.Int("close_code", closeCode),
+		)
 		_ = sendJSON(ErrorFrame{
 			Type:    "error",
 			Code:    errCode,

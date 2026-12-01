@@ -159,9 +159,12 @@ services:
       S3_ACCESS_KEY: ${MINIO_ROOT_USER:-chatterbetter_minio}
       S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-chatterbetter_minio_pw}
       STT_PROVIDER: ${STT_PROVIDER:-faster_whisper}
+      WHISPER_MODEL_SIZE: ${WHISPER_MODEL_SIZE:-base}
       LLM_PROVIDER: ${LLM_PROVIDER:-mock}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       SARVAM_API_KEY: ${SARVAM_API_KEY:-}
+    volumes:
+      - whisper_cache:/root/.cache/huggingface
     ports:
       - "${WORKER_HOST_PORT:-8001}:8000"
     healthcheck:
@@ -190,6 +193,7 @@ volumes:
   postgres_data:
   redis_data:
   minio_data:
+  whisper_cache:
 
 networks:
   default:

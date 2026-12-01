@@ -35,10 +35,17 @@ class FasterWhisperTranscriber:
         if audio_path is None:
             raise ValueError("audio_path is required for FasterWhisperTranscriber")
 
-        lang_hint = "hi" if language.startswith("hi") else "en"
+        normalized_lang = language.lower().strip()
+        if normalized_lang == "hi":
+            lang_hint: str | None = "hi"
+        elif normalized_lang == "en":
+            lang_hint = "en"
+        else:
+            # Let Whisper auto-detect for code-mixed Hinglish (hi-en) or other locales
+            lang_hint = None
         return await asyncio.to_thread(self._transcribe_sync, audio_path, lang_hint)
 
-    def _transcribe_sync(self, audio_path: Path, lang_hint: str) -> list[Segment]:
+    def _transcribe_sync(self, audio_path: Path, lang_hint: str | None) -> list[Segment]:
         model = self._get_model()
         raw_segments, _ = model.transcribe(
             str(audio_path),

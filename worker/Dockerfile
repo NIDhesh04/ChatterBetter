@@ -15,7 +15,7 @@ COPY app ./app
 COPY tests ./tests
 
 RUN pip install --upgrade pip && \
-    pip install -e ".[dev]"
+    pip install -e ".[stt,dev]"
 
 EXPOSE 8000
 

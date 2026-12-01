@@ -426,36 +426,77 @@ export function LiveMonitorPage() {
       });
 
       let ws: WebSocket | null = null;
+      let streamClosed = false;
       const sentAtMap = new Map<number, number>();
+      const metaMap = new Map<number, { startMs: number; bytes: number; hexHeader: string }>();
       if (!useMocks) {
         ws = new WebSocket(resolveWsUrl(created.ws_url));
         ws.binaryType = 'arraybuffer';
         wsRef.current = ws;
-        ws.onopen = () => setWsState('connected');
+        ws.onopen = () => {
+          streamStartTsRef.current = Date.now();
+          setWsState('connected');
+        };
         ws.onmessage = (evt) => {
           try {
             const msg = JSON.parse(String(evt.data));
             if (msg.type === 'ack') {
+              const meta = metaMap.get(msg.seq_id);
+              metaMap.delete(msg.seq_id);
               const lat = Math.max(
                 4,
                 Math.round(performance.now() - (sentAtMap.get(msg.seq_id) ?? performance.now() - 20))
               );
+              sentAtMap.delete(msg.seq_id);
               recordAck({
                 seqId: msg.seq_id,
-                startMs: (msg.seq_id - 1) * 200,
-                bytes: 6408,
+                startMs: meta?.startMs ?? (msg.seq_id - 1) * 200,
+                bytes: meta?.bytes ?? 6408,
                 ackLatencyMs: lat,
+                hexHeader: meta?.hexHeader,
                 mode: 'audio_pcm',
               });
             } else if (msg.type === 'stream_closed') {
+              streamClosed = true;
               setPipelineStage('queued');
               setWsState('disconnected');
               setIsStreaming(false);
               wsRef.current = null;
               toast.success('Audio stream committed — call queued for AI worker');
+            } else if (msg.type === 'error') {
+              streamClosed = true;
+              cleanupMic();
+              setIsStreaming(false);
+              setWsState('error');
+              wsRef.current = null;
+              const errMsg = msg.message || 'WebSocket audio stream rejected by gateway';
+              setMicError(errMsg);
+              toast.error(errMsg);
             }
           } catch {
             // ignore
+          }
+        };
+        ws.onerror = () => {
+          if (streamClosed) return;
+          cleanupMic();
+          setIsStreaming(false);
+          setWsState('error');
+          setMicError('WebSocket connection error during audio stream.');
+          toast.error('WebSocket error during microphone stream');
+        };
+        ws.onclose = (evt) => {
+          if (streamClosed) return;
+          cleanupMic();
+          setIsStreaming(false);
+          wsRef.current = null;
+          if (evt.code !== 1000) {
+            setWsState('error');
+            const reason = evt.reason ? ` (${evt.reason})` : '';
+            setMicError(`Audio stream closed unexpectedly: code ${evt.code}${reason}`);
+            toast.error(`Audio stream closed unexpectedly (${evt.code})`);
+          } else {
+            setWsState('disconnected');
           }
         };
       } else {
@@ -465,6 +506,10 @@ export function LiveMonitorPage() {
       workletNode.port.onmessage = (event) => {
         const { pcm, rms } = event.data as { pcm: Int16Array; rms: number };
         setMicRms(Math.min(1, rms * 4.5));
+
+        if (!useMocks && (!ws || ws.readyState !== WebSocket.OPEN)) {
+          return;
+        }
 
         seqRef.current += 1;
         const seqId = seqRef.current;
@@ -476,6 +521,11 @@ export function LiveMonitorPage() {
 
         if (ws && ws.readyState === WebSocket.OPEN) {
           sentAtMap.set(seqId, performance.now());
+          metaMap.set(seqId, {
+            startMs: decoded.startMs,
+            bytes: decoded.totalBytes,
+            hexHeader: decoded.hexHeader,
+          });
           ws.send(binaryFrame);
         } else if (useMocks) {
           const ackMs = 14 + Math.floor(Math.random() * 18);
@@ -531,6 +581,13 @@ export function LiveMonitorPage() {
     cleanupMic();
 
     if (!useMocks) {
+      const activeWs = wsRef.current;
+      if (!activeWs || activeWs.readyState !== WebSocket.OPEN) {
+        setIsStreaming(false);
+        setWsState('error');
+        toast.error('Audio stream disconnected before finishing — please start a new recording.');
+        return;
+      }
       stopActiveStream(false);
       setPipelineStage('queued');
       toast.success('Audio stream ended — call queued for worker');
