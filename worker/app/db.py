@@ -26,8 +26,11 @@ class Database:
     def __init__(self, database_url: str) -> None:
         self._pool: AsyncConnectionPool[Any] = AsyncConnectionPool(
             conninfo=database_url,
-            min_size=2,
+            min_size=0,
             max_size=15,
+            max_idle=120.0,
+            max_lifetime=300.0,
+            check=AsyncConnectionPool.check_connection,
             open=False,
             kwargs={"row_factory": dict_row},
         )
