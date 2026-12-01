@@ -39,6 +39,7 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-chatterbetter_minio}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-chatterbetter_minio_pw}
+      MINIO_API_CORS_ALLOW_ORIGIN: "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
     ports:
       - "${MINIO_API_PORT:-9000}:9000"
       - "${MINIO_CONSOLE_PORT:-9001}:9001"
@@ -77,6 +78,113 @@ services:
         mc --config-dir /tmp mb --ignore-existing "local/$${S3_BUCKET}"
         mc --config-dir /tmp anonymous set none "local/$${S3_BUCKET}"
         echo "Initialized private bucket: $${S3_BUCKET}"
+
+  migrate:
+    image: migrate/migrate:v4.18.2
+    container_name: chatterbetter-migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    volumes:
+      - ./migrations:/migrations:ro
+    command:
+      - -path=/migrations
+      - -database=postgres://${POSTGRES_USER:-chatterbetter}:${POSTGRES_PASSWORD:-chatterbetter_dev_pw}@postgres:5432/${POSTGRES_DB:-chatterbetter}?sslmode=disable
+      - up
+
+  gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    container_name: chatterbetter-gateway
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      GATEWAY_PORT: 8080
+      GATEWAY_PUBLIC_URL: ${GATEWAY_PUBLIC_URL:-http://localhost:8080}
+      DATABASE_URL: postgres://${POSTGRES_USER:-chatterbetter}:${POSTGRES_PASSWORD:-chatterbetter_dev_pw}@postgres:5432/${POSTGRES_DB:-chatterbetter}?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT: http://minio:9000
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
+      S3_BUCKET: ${S3_BUCKET:-chatterbetter-audio}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY: ${MINIO_ROOT_USER:-chatterbetter_minio}
+      S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-chatterbetter_minio_pw}
+      STREAM_TOKEN_SECRET: ${STREAM_TOKEN_SECRET:-dev-stream-token-secret-change-in-prod}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
+      OUTBOX_POLL_INTERVAL_MS: ${OUTBOX_POLL_INTERVAL_MS:-250}
+      CORS_ALLOWED_ORIGIN: ${CORS_ALLOWED_ORIGIN:-*}
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/readyz"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  worker:
+    build:
+      context: ./worker
+      dockerfile: Dockerfile
+    container_name: chatterbetter-worker
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      WORKER_PORT: 8000
+      DATABASE_URL: postgres://${POSTGRES_USER:-chatterbetter}:${POSTGRES_PASSWORD:-chatterbetter_dev_pw}@postgres:5432/${POSTGRES_DB:-chatterbetter}?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT: http://minio:9000
+      S3_BUCKET: ${S3_BUCKET:-chatterbetter-audio}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY: ${MINIO_ROOT_USER:-chatterbetter_minio}
+      S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-chatterbetter_minio_pw}
+      STT_PROVIDER: ${STT_PROVIDER:-faster_whisper}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
+    ports:
+      - "${WORKER_HOST_PORT:-8001}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      args:
+        VITE_USE_MOCKS: "false"
+        VITE_API_BASE_URL: http://localhost:8080
+        VITE_WS_BASE_URL: ws://localhost:8080
+    container_name: chatterbetter-web
+    depends_on:
+      gateway:
+        condition: service_healthy
+    ports:
+      - "5173:5173"
 
 volumes:
   postgres_data:

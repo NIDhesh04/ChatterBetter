@@ -58,6 +58,21 @@ export class ChatterBetterApiError extends Error {
 }
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined) || 'http://localhost:8080';
+const WS_BASE_URL =
+  (import.meta.env.VITE_WS_BASE_URL as string | undefined) ||
+  API_BASE_URL.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
+
+export function resolveWsUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const base = new URL(WS_BASE_URL);
+    parsed.protocol = base.protocol;
+    parsed.host = base.host;
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
 
 // Mutable in-memory mock database so every mutation (override, rubric publish, key create/revoke,
 // webhook replay, DLQ retry, live simulated call) persists smoothly during the user's session.

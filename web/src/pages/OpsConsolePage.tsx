@@ -117,6 +117,9 @@ export function OpsConsolePage() {
     mutationFn: (id: string) => apiClient.replayWebhook(id),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['ops', 'webhook-deliveries'] });
+      window.setTimeout(() => {
+        queryClient.invalidateQueries({ queryKey: ['ops', 'webhook-deliveries'] });
+      }, 1200);
       toast.success(`Webhook replayed (attempt #${res.attempt})`, {
         description: `Queued delivery ${res.delivery_id.slice(0, 8)}...`,
       });
@@ -129,6 +132,10 @@ export function OpsConsolePage() {
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['ops', 'dlq'] });
       queryClient.invalidateQueries({ queryKey: ['calls'] });
+      window.setTimeout(() => {
+        queryClient.invalidateQueries({ queryKey: ['ops', 'dlq'] });
+        queryClient.invalidateQueries({ queryKey: ['calls'] });
+      }, 1200);
       toast.success('DLQ job requeued to chatterbetter:calls:completed', {
         description: `Idempotency key ${res.idempotency_key} preserved.`,
       });

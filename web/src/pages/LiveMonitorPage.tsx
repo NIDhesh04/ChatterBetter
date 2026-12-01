@@ -13,7 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { apiClient } from '../api/client';
+import { apiClient, resolveWsUrl } from '../api/client';
 import { ENGLISH_SIMULATOR_SCRIPT, HINGLISH_SIMULATOR_SCRIPT } from '../api/mockData';
 import type { CallLanguage, CallStatus, TranscriptSegment, WsEndStreamFrame } from '../api/types';
 import { Button } from '../components/ui/Button';
@@ -111,22 +111,73 @@ export function LiveMonitorPage() {
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [liveSegments.length]);
 
+  // Poll live gateway call status after end_stream until worker finishes scoring
+  useEffect(() => {
+    if (useMocks || !liveCallId) return;
+    if (pipelineStage !== 'queued' && pipelineStage !== 'processing') return;
+
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const detail = await apiClient.getCallDetail(liveCallId);
+        if (cancelled) return;
+        const st = detail.call.status;
+        if (st === 'processing' || st === 'completed' || st === 'failed') {
+          setPipelineStage(st);
+        }
+        if (st === 'completed') {
+          setIsStreaming(false);
+          queryClient.invalidateQueries({ queryKey: ['calls'] });
+          queryClient.invalidateQueries({ queryKey: ['call', liveCallId] });
+          toast.success('Auto-QA scorecard completed', {
+            description: 'Call scored and webhook dispatched. Ready to inspect in Studio.',
+          });
+        } else if (st === 'failed') {
+          setIsStreaming(false);
+          queryClient.invalidateQueries({ queryKey: ['calls'] });
+          toast.error('Auto-QA worker failed for this call — inspect Ops DLQ');
+        }
+      } catch {
+        // Retry on next tick
+      }
+    };
+
+    const id = window.setInterval(poll, 750);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [useMocks, liveCallId, pipelineStage, setPipelineStage, queryClient]);
+
   const stopActiveStream = (aborted = false) => {
     clearTimers();
     cleanupMic();
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      const endFrame: WsEndStreamFrame = {
-        type: 'end_stream',
-        total_chunks: seqRef.current,
-        duration_ms: Math.max(1000, Date.now() - streamStartTsRef.current),
-      };
-      wsRef.current.send(JSON.stringify(endFrame));
-      wsRef.current.close(1000, 'client_stop');
+    const activeWs = wsRef.current;
+    if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+      if (aborted) {
+        activeWs.close(1000, 'client_abort');
+        wsRef.current = null;
+      } else {
+        const endFrame: WsEndStreamFrame = {
+          type: 'end_stream',
+          total_chunks: seqRef.current,
+          duration_ms: Math.max(1000, Date.now() - streamStartTsRef.current),
+        };
+        activeWs.send(JSON.stringify(endFrame));
+        const fallbackClose = window.setTimeout(() => {
+          if (wsRef.current === activeWs && activeWs.readyState === WebSocket.OPEN) {
+            activeWs.close(1000, 'client_stop');
+            wsRef.current = null;
+          }
+        }, 2500);
+        timersRef.current.push(fallbackClose);
+      }
+    } else {
+      wsRef.current = null;
     }
-    wsRef.current = null;
-    setIsStreaming(false);
 
     if (aborted) {
+      setIsStreaming(false);
       setWsState('disconnected');
       toast.message('Live stream stopped');
     }
@@ -189,7 +240,7 @@ export function LiveMonitorPage() {
 
       if (!useMocks) {
         // Real WebSocket wire connection to Go Gateway
-        const ws = new WebSocket(created.ws_url);
+        const ws = new WebSocket(resolveWsUrl(created.ws_url));
         wsRef.current = ws;
         const sentAtMap = new Map<number, number>();
 
@@ -377,7 +428,7 @@ export function LiveMonitorPage() {
       let ws: WebSocket | null = null;
       const sentAtMap = new Map<number, number>();
       if (!useMocks) {
-        ws = new WebSocket(created.ws_url);
+        ws = new WebSocket(resolveWsUrl(created.ws_url));
         ws.binaryType = 'arraybuffer';
         wsRef.current = ws;
         ws.onopen = () => setWsState('connected');
@@ -396,6 +447,12 @@ export function LiveMonitorPage() {
                 ackLatencyMs: lat,
                 mode: 'audio_pcm',
               });
+            } else if (msg.type === 'stream_closed') {
+              setPipelineStage('queued');
+              setWsState('disconnected');
+              setIsStreaming(false);
+              wsRef.current = null;
+              toast.success('Audio stream committed — call queued for AI worker');
             }
           } catch {
             // ignore

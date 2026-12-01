@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import {
   Activity,
@@ -28,6 +29,7 @@ const NAV_ITEMS = [
 export function WorkstationShell() {
   const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const {
     tenantName,
     rateLimit,
@@ -44,6 +46,7 @@ export function WorkstationShell() {
     setBootstrapping(true);
     try {
       const res = await apiClient.bootstrapDemoSession();
+      await queryClient.invalidateQueries();
       toast.success(`Sandbox session ready: ${res.tenant_name}`, {
         description: `${res.seeded_calls.length} seeded English & Hinglish calls loaded (${res.rate_limit_rpm} rpm).`,
       });
@@ -200,6 +203,7 @@ export function WorkstationShell() {
                 type="button"
                 onClick={() => {
                   setUseMocks(true);
+                  queryClient.invalidateQueries();
                   toast.message('Switched to Mock Sandbox API', {
                     description: 'Using deterministic Hinglish/English data and synthesized 16kHz WAV audio.',
                   });
@@ -217,6 +221,7 @@ export function WorkstationShell() {
                 type="button"
                 onClick={() => {
                   setUseMocks(false);
+                  queryClient.invalidateQueries();
                   toast.message('Switched to Live Gateway API', {
                     description: `Targeting ${import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080'}`,
                   });

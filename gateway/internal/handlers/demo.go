@@ -3,14 +3,13 @@ package handlers
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"math"
 	"net/http"
 	"time"
 
+	demoassets "github.com/chatterbetter/chatterbetter/gateway/assets/demo"
 	"github.com/chatterbetter/chatterbetter/gateway/internal/middleware"
 	"github.com/chatterbetter/chatterbetter/gateway/internal/repository"
 	"github.com/chatterbetter/chatterbetter/gateway/internal/repository/sqlcgen"
@@ -41,6 +40,7 @@ var (
 
 type demoCallSeedSpec struct {
 	ID           uuid.UUID
+	AudioFile    string
 	ExternalRef  string
 	Title        string
 	AgentName    string
@@ -132,11 +132,13 @@ func SeedDemoData(ctx context.Context, store *repository.Store, objStorage stora
 	completedAt := time.Now().UTC().Add(-10 * time.Minute)
 	specs := buildDemoCallSpecs()
 
-	for idx, spec := range specs {
+	for _, spec := range specs {
 		audioKey := "tenants/" + DemoTenantID.String() + "/calls/" + spec.ID.String() + ".wav"
 		if objStorage != nil {
-			wav := synthesizeDemoWAV(440.0+float64(idx)*110.0, 4)
-			if upErr := objStorage.PutAudio(ctx, audioKey, bytes.NewReader(wav), int64(len(wav)), "audio/wav"); upErr != nil {
+			wav, readErr := demoassets.Files.ReadFile(spec.AudioFile)
+			if readErr != nil {
+				logger.Warn("demo_audio_read_failed", slog.String("file", spec.AudioFile), slog.String("error", readErr.Error()))
+			} else if upErr := objStorage.PutAudio(ctx, audioKey, bytes.NewReader(wav), int64(len(wav)), "audio/wav"); upErr != nil {
 				logger.Warn("demo_audio_upload_failed", slog.String("call_id", spec.ID.String()), slog.String("error", upErr.Error()))
 			}
 		}
@@ -196,7 +198,7 @@ func SeedDemoData(ctx context.Context, store *repository.Store, objStorage stora
 		}
 	}
 
-	// Failed call + DLQ job for Ops Console demonstration
+	// Failed call + DLQ job for Ops Console demonstration (with pre-seeded segments so Retry completes cleanly)
 	failedRef := "DEMO-DLQ-FAILED"
 	failedDur := int32(62000)
 	failedAudioKey := "tenants/" + DemoTenantID.String() + "/calls/" + DemoCallFailedID.String() + ".wav"
@@ -213,6 +215,33 @@ func SeedDemoData(ctx context.Context, store *repository.Store, objStorage stora
 		return err
 	}
 
+	failedConf := 0.94
+	for _, seg := range []struct {
+		id      uuid.UUID
+		seq     int32
+		speaker string
+		start   int32
+		end     int32
+		text    string
+	}{
+		{uuid.MustParse("00000004-0001-4000-8000-000000000001"), 1, "agent", 500, 5000, "Namaste, ChatterBetter support. Can you confirm your order ID #CB-9102?"},
+		{uuid.MustParse("00000004-0001-4000-8000-000000000002"), 2, "customer", 6000, 12500, "Mera order delay ho gaya hai, please refund within 3 to 5 business days confirm karein."},
+	} {
+		if err := store.UpsertDemoSegment(ctx, sqlcgen.UpsertDemoSegmentParams{
+			ID:         seg.id,
+			CallID:     DemoCallFailedID,
+			TenantID:   DemoTenantID,
+			SeqID:      seg.seq,
+			Speaker:    seg.speaker,
+			StartMs:    seg.start,
+			EndMs:      seg.end,
+			Text:       seg.text,
+			Confidence: &failedConf,
+		}); err != nil {
+			return err
+		}
+	}
+
 	dlqPayload, _ := json.Marshal(map[string]any{
 		"event_id":           uuid.NewSHA1(uuid.NameSpaceOID, []byte("dlq-evt")),
 		"idempotency_key":    DemoCallFailedID.String() + ":v1",
@@ -220,7 +249,7 @@ func SeedDemoData(ctx context.Context, store *repository.Store, objStorage stora
 		"call_id":            DemoCallFailedID,
 		"rubric_id":          DemoRubricID,
 		"audio_object_key":   failedAudioKey,
-		"has_pre_transcript": false,
+		"has_pre_transcript": true,
 		"attempt":            4,
 	})
 	if err := store.UpsertDemoDLQJob(ctx, sqlcgen.UpsertDemoDLQJobParams{
@@ -350,25 +379,15 @@ func (s *Server) handleDemoSession(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func synthesizeDemoWAV(freqHz float64, seconds int) []byte {
-	sampleRate := 16000
-	numSamples := sampleRate * seconds
-	pcm := make([]byte, numSamples*2)
-	for i := 0; i < numSamples; i++ {
-		val := int16(8000.0 * math.Sin(2.0*math.Pi*freqHz*float64(i)/float64(sampleRate)))
-		binary.LittleEndian.PutUint16(pcm[i*2:], uint16(val))
-	}
-	return storage.WrapPCMAsWAV(pcm, uint32(sampleRate), 1, 16)
-}
-
 func buildDemoCallSpecs() []demoCallSeedSpec {
 	return []demoCallSeedSpec{
 		{
 			ID:           DemoCallHinglishID,
+			AudioFile:    "demo_hinglish_refund.wav",
 			ExternalRef:  "DEMO-HINGLISH-001",
 			AgentName:    "Aarav Sharma",
 			Language:     "hi-en",
-			DurationMs:   148000,
+			DurationMs:   95000,
 			TalkRatio:    0.44,
 			OverallScore: 78.0,
 			Sentiment:    "mixed",
@@ -454,10 +473,11 @@ func buildDemoCallSpecs() []demoCallSeedSpec {
 		},
 		{
 			ID:           DemoCallBillingID,
+			AudioFile:    "demo_saas_billing.wav",
 			ExternalRef:  "DEMO-BILLING-002",
 			AgentName:    "Meera Krishnan",
 			Language:     "en",
-			DurationMs:   112000,
+			DurationMs:   56000,
 			TalkRatio:    0.48,
 			OverallScore: 92.0,
 			Sentiment:    "positive",
@@ -505,10 +525,11 @@ func buildDemoCallSpecs() []demoCallSeedSpec {
 		},
 		{
 			ID:           DemoCallFintechID,
+			AudioFile:    "demo_fintech_kyc.wav",
 			ExternalRef:  "DEMO-FINTECH-003",
 			AgentName:    "Kabir Mehta",
 			Language:     "en-IN",
-			DurationMs:   135000,
+			DurationMs:   76000,
 			TalkRatio:    0.62,
 			OverallScore: 61.0,
 			Sentiment:    "negative",

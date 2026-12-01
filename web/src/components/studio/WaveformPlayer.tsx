@@ -27,6 +27,7 @@ export function WaveformPlayer({
 }: WaveformPlayerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [muted, setMuted] = useState(false);
+  const [audioError, setAudioError] = useState<string | null>(null);
 
   const {
     currentTimeMs,
@@ -55,9 +56,14 @@ export function WaveformPlayer({
     barGap: 2,
     barRadius: 2,
     normalize: true,
+    fetchParams: { mode: 'cors' },
     url: audioUrl ?? undefined,
     plugins: useMemo(() => [regionsPlugin], [regionsPlugin]),
   });
+
+  useEffect(() => {
+    setAudioError(null);
+  }, [audioUrl]);
 
   // Sync playing status to store
   useEffect(() => {
@@ -81,11 +87,15 @@ export function WaveformPlayer({
     const unsubSeek = wavesurfer.on('interaction', (timeSec: number) => {
       setCurrentTimeMs(Math.round(timeSec * 1000));
     });
+    const unsubError = wavesurfer.on('error', (err) => {
+      setAudioError(err instanceof Error ? err.message : 'Unable to fetch or decode audio stream');
+    });
 
     return () => {
       unsubReady();
       unsubTime();
       unsubSeek();
+      unsubError();
     };
   }, [wavesurfer, setCurrentTimeMs, setDurationMs]);
 
@@ -170,6 +180,10 @@ export function WaveformPlayer({
         {!audioUrl ? (
           <div className="h-[76px] flex items-center justify-center text-xs text-slate-400 font-mono">
             Audio artifact pending upload...
+          </div>
+        ) : audioError ? (
+          <div className="h-[76px] flex items-center justify-center text-xs text-rose-400 font-mono">
+            Audio decode error: {audioError}
           </div>
         ) : (
           <>
