@@ -1,0 +1,581 @@
+openapi: 3.1.0
+info:
+  title: ChatterBetter Conversation Intelligence & Auto-QA API
+  version: 1.0.0
+  description: |
+    Multi-tenant REST API for the ChatterBetter Go Ingestion Gateway.
+    Real-time audio/transcript streaming is served over `WS /v1/calls/{id}/stream?token=<stream_token>`.
+servers:
+  - url: http://localhost:8080
+    description: Local Docker Gateway
+  - url: https://chatterbetter-gateway.onrender.com
+    description: Production Gateway
+
+security:
+  - BearerApiKey: []
+
+paths:
+  /healthz:
+    get:
+      tags: [Observability]
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Process alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  service: { type: string, example: gateway }
+
+  /readyz:
+    get:
+      tags: [Observability]
+      summary: Readiness probe (PostgreSQL + Redis)
+      security: []
+      responses:
+        "200":
+          description: Dependencies healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ready }
+                  postgres: { type: string, example: ok }
+                  redis: { type: string, example: ok }
+        "503":
+          description: Dependency unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /metrics:
+    get:
+      tags: [Observability]
+      summary: Prometheus metrics exposition
+      security: []
+      responses:
+        "200":
+          description: Prometheus text exposition
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /v1/demo/session:
+    post:
+      tags: [Demo]
+      summary: Bootstrap pre-seeded interactive sandbox tenant & demo calls
+      security: []
+      responses:
+        "200":
+          description: Sandbox credentials and seeded resources
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tenant_id, tenant_name, api_key, rate_limit_rpm, active_rubric_id, seeded_calls]
+                properties:
+                  tenant_id: { type: string, format: uuid }
+                  tenant_name: { type: string }
+                  api_key: { type: string }
+                  rate_limit_rpm: { type: integer }
+                  active_rubric_id: { type: string, format: uuid }
+                  seeded_calls:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        title: { type: string }
+                        language: { type: string }
+                        status: { type: string }
+                        overall_score: { type: number }
+                  sample_dlq_job_id: { type: string, format: uuid }
+                  sample_webhook_delivery_ids:
+                    type: array
+                    items: { type: string, format: uuid }
+        "403":
+          description: Demo mode disabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/calls:
+    post:
+      tags: [Calls]
+      summary: Initialize a call ingestion session and issue signed WebSocket token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                external_ref: { type: ["string", "null"] }
+                agent_name: { type: string, default: Unknown Agent }
+                language: { type: string, enum: [en, en-IN, hi-en, hi], default: en-IN }
+                mode: { type: string, enum: [audio_pcm, transcript_chunks], default: audio_pcm }
+                rubric_id: { type: ["string", "null"], format: uuid }
+      responses:
+        "201":
+          description: Call session initialized
+          headers:
+            X-RateLimit-Limit: { $ref: "#/components/headers/RateLimitLimit" }
+            X-RateLimit-Remaining: { $ref: "#/components/headers/RateLimitRemaining" }
+            X-RateLimit-Reset: { $ref: "#/components/headers/RateLimitReset" }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateCallResponse"
+        "400": { $ref: "#/components/responses/Error400" }
+        "401": { $ref: "#/components/responses/Error401" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "429": { $ref: "#/components/responses/Error429" }
+
+    get:
+      tags: [Calls]
+      summary: List and filter tenant calls using keyset cursor pagination
+      parameters:
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: status, in: query, schema: { type: string, enum: [ingesting, queued, processing, completed, failed] } }
+        - { name: sentiment, in: query, schema: { type: string, enum: [positive, neutral, mixed, negative] } }
+        - { name: min_score, in: query, schema: { type: number, minimum: 0, maximum: 100 } }
+        - { name: max_score, in: query, schema: { type: number, minimum: 0, maximum: 100 } }
+        - { name: flag_type, in: query, schema: { type: string, enum: [compliance_miss, objection, coaching_moment] } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: q, in: query, description: Hinglish/English simple tsvector search, schema: { type: string } }
+      responses:
+        "200":
+          description: Paginated call summaries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/CallSummary" }
+                  next_cursor: { type: ["string", "null"] }
+                  has_more: { type: boolean }
+        "400": { $ref: "#/components/responses/Error400" }
+        "401": { $ref: "#/components/responses/Error401" }
+        "429": { $ref: "#/components/responses/Error429" }
+
+  /v1/calls/{id}:
+    get:
+      tags: [Calls]
+      summary: Fetch call detail, 15-min presigned S3 audio URL, segments, scorecard, and overrides
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Full call detail bundle
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  call: { $ref: "#/components/schemas/CallRecord" }
+                  audio_url: { type: ["string", "null"], format: uri }
+                  audio_url_expires_at: { type: ["string", "null"], format: date-time }
+                  segments:
+                    type: array
+                    items: { $ref: "#/components/schemas/TranscriptSegment" }
+                  scorecard: { type: ["object", "null"] }
+                  overrides:
+                    type: array
+                    items: { type: object }
+                  calibrated_score: { type: ["number", "null"] }
+        "401": { $ref: "#/components/responses/Error401" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "429": { $ref: "#/components/responses/Error429" }
+
+  /v1/calls/{id}/override:
+    post:
+      tags: [Calls]
+      summary: Submit human QA calibration override for a criterion
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reviewer_name, criterion_id, human_score]
+              properties:
+                reviewer_name: { type: string }
+                criterion_id: { type: string }
+                human_score: { type: number, minimum: 0 }
+                note: { type: string, default: "" }
+      responses:
+        "201":
+          description: Calibration recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  override: { type: object }
+                  ai_overall_score: { type: number }
+                  calibrated_score: { type: number }
+                  calibration_delta: { type: number }
+                  agreement_rate_pct: { type: number }
+        "400": { $ref: "#/components/responses/Error400" }
+        "401": { $ref: "#/components/responses/Error401" }
+        "404": { $ref: "#/components/responses/Error404" }
+        "409": { $ref: "#/components/responses/Error409" }
+
+  /v1/rubrics:
+    get:
+      tags: [Rubrics]
+      summary: List tenant QA rubrics and calibration stats
+      parameters:
+        - { name: include_inactive, in: query, schema: { type: boolean, default: false } }
+        - { name: name, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Rubric list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Rubric" }
+        "401": { $ref: "#/components/responses/Error401" }
+    post:
+      tags: [Rubrics]
+      summary: Create new versioned QA rubric (weights must sum to 100)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RubricWriteRequest"
+      responses:
+        "201":
+          description: Rubric created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rubric"
+        "400": { $ref: "#/components/responses/Error400" }
+        "401": { $ref: "#/components/responses/Error401" }
+        "409": { $ref: "#/components/responses/Error409" }
+
+  /v1/rubrics/{id}:
+    put:
+      tags: [Rubrics]
+      summary: Publish immutable rubric version N+1
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RubricWriteRequest"
+      responses:
+        "200":
+          description: New rubric version published
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rubric"
+        "400": { $ref: "#/components/responses/Error400" }
+        "404": { $ref: "#/components/responses/Error404" }
+
+  /v1/ops/api-keys:
+    get:
+      tags: [Ops]
+      summary: List tenant API keys and current Redis rate-limit quota
+      responses:
+        "200":
+          description: API keys list
+          content:
+            application/json:
+              schema: { type: object }
+    post:
+      tags: [Ops]
+      summary: Create new cb_live_* API key (plaintext secret returned once)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+      responses:
+        "201":
+          description: API key created
+          content:
+            application/json:
+              schema: { type: object }
+
+  /v1/ops/api-keys/{id}:
+    delete:
+      tags: [Ops]
+      summary: Revoke API key and evict Redis auth cache
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Revoked }
+        "404": { $ref: "#/components/responses/Error404" }
+
+  /v1/ops/webhook-endpoints:
+    get:
+      tags: [Ops]
+      summary: List configured webhook targets
+      responses:
+        "200":
+          description: Webhook endpoints
+          content:
+            application/json:
+              schema: { type: object }
+    post:
+      tags: [Ops]
+      summary: Register outbound webhook target (cb_sig_* secret returned once)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string, format: uri }
+                is_active: { type: boolean, default: true }
+      responses:
+        "201":
+          description: Endpoint registered
+          content:
+            application/json:
+              schema: { type: object }
+
+  /v1/ops/webhook-endpoints/{id}:
+    delete:
+      tags: [Ops]
+      summary: Delete webhook target
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error404" }
+
+  /v1/ops/webhooks:
+    get:
+      tags: [Ops]
+      summary: List HMAC-signed webhook delivery logs
+      parameters:
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 20, maximum: 100 } }
+        - { name: status, in: query, schema: { type: string, enum: [pending, delivered, failed, timeout] } }
+        - { name: call_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Webhook deliveries
+          content:
+            application/json:
+              schema: { type: object }
+
+  /v1/ops/webhooks/{id}/replay:
+    post:
+      tags: [Ops]
+      summary: Replay webhook delivery onto chatterbetter:webhooks:outbound
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "202":
+          description: Replay enqueued
+          content:
+            application/json:
+              schema: { type: object }
+        "404": { $ref: "#/components/responses/Error404" }
+
+  /v1/ops/dlq:
+    get:
+      tags: [Ops]
+      summary: List Dead-Letter Queue jobs
+      parameters:
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 20, maximum: 100 } }
+        - { name: include_resolved, in: query, schema: { type: boolean, default: false } }
+      responses:
+        "200":
+          description: DLQ jobs
+          content:
+            application/json:
+              schema: { type: object }
+
+  /v1/ops/dlq/{id}/retry:
+    post:
+      tags: [Ops]
+      summary: Requeue DLQ job to chatterbetter:calls:completed preserving idempotency key
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "202":
+          description: Job requeued
+          content:
+            application/json:
+              schema: { type: object }
+        "404": { $ref: "#/components/responses/Error404" }
+        "409": { $ref: "#/components/responses/Error409" }
+
+components:
+  securitySchemes:
+    BearerApiKey:
+      type: http
+      scheme: bearer
+      description: Tenant API key (`cb_live_...`)
+
+  headers:
+    RateLimitLimit:
+      schema: { type: integer }
+    RateLimitRemaining:
+      schema: { type: integer }
+    RateLimitReset:
+      schema: { type: integer }
+
+  responses:
+    Error400:
+      description: Validation error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    Error401:
+      description: Unauthorized
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    Error404:
+      description: Not found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    Error409:
+      description: Conflict
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    Error429:
+      description: Per-tenant rate limit exceeded
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            request_id: { type: string }
+
+    CreateCallResponse:
+      type: object
+      required: [call_id, tenant_id, status, language, mode, rubric_id, ws_url, stream_token, stream_token_expires_at, created_at]
+      properties:
+        call_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        status: { type: string }
+        language: { type: string }
+        mode: { type: string }
+        rubric_id: { type: string, format: uuid }
+        ws_url: { type: string, format: uri }
+        stream_token: { type: string }
+        stream_token_expires_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+
+    CallRecord:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        external_ref: { type: ["string", "null"] }
+        agent_name: { type: string }
+        language: { type: string }
+        status: { type: string }
+        audio_object_key: { type: ["string", "null"] }
+        duration_ms: { type: ["integer", "null"] }
+        talk_ratio: { type: ["number", "null"] }
+        overall_score: { type: ["number", "null"] }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: ["string", "null"], format: date-time }
+
+    CallSummary:
+      allOf:
+        - $ref: "#/components/schemas/CallRecord"
+        - type: object
+          properties:
+            sentiment: { type: ["string", "null"] }
+            flag_counts:
+              type: object
+              additionalProperties: { type: integer }
+
+    TranscriptSegment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        call_id: { type: string, format: uuid }
+        seq_id: { type: integer }
+        speaker: { type: string, enum: [agent, customer, system, unknown] }
+        start_ms: { type: integer }
+        end_ms: { type: integer }
+        text: { type: string }
+        confidence: { type: ["number", "null"] }
+
+    RubricCriterion:
+      type: object
+      required: [criterion_id, label, description, weight, mandatory_compliance]
+      properties:
+        criterion_id: { type: string }
+        label: { type: string }
+        description: { type: string }
+        weight: { type: number }
+        mandatory_compliance: { type: boolean }
+
+    RubricWriteRequest:
+      type: object
+      required: [criteria]
+      properties:
+        name: { type: string }
+        is_active: { type: boolean, default: true }
+        criteria:
+          type: array
+          minItems: 1
+          items: { $ref: "#/components/schemas/RubricCriterion" }
+
+    Rubric:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        name: { type: string }
+        version: { type: integer }
+        is_active: { type: boolean }
+        criteria:
+          type: array
+          items: { $ref: "#/components/schemas/RubricCriterion" }
+        calibration_stats: { type: object }
+        created_at: { type: string, format: date-time }

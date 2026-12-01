@@ -1,0 +1,118 @@
+name: ChatterBetter CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  gateway:
+    name: Go Gateway (Migrations, sqlc, go test -race)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: chatterbetter
+          POSTGRES_PASSWORD: chatterbetter_ci_pw
+          POSTGRES_DB: chatterbetter
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: gateway/go.sum
+
+      - name: Install migrate and sqlc
+        run: |
+          go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@v4.18.2
+          go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.28.0
+
+      - name: Test reversible migrations (up -> down 1 -> up)
+        env:
+          DATABASE_URL: postgres://chatterbetter:chatterbetter_ci_pw@127.0.0.1:5432/chatterbetter?sslmode=disable
+        run: |
+          migrate -path ./migrations -database "$DATABASE_URL" up
+          migrate -path ./migrations -database "$DATABASE_URL" down 1 -all || migrate -path ./migrations -database "$DATABASE_URL" down 1
+          migrate -path ./migrations -database "$DATABASE_URL" up
+
+      - name: Verify sqlc schema and queries
+        working-directory: gateway
+        run: sqlc compile
+
+      - name: Run Go vet and race-enabled tests
+        working-directory: gateway
+        env:
+          DATABASE_URL: postgres://chatterbetter:chatterbetter_ci_pw@127.0.0.1:5432/chatterbetter?sslmode=disable
+          REDIS_URL: redis://127.0.0.1:6379/0
+        run: |
+          go vet ./...
+          go test -v -race ./...
+
+  worker:
+    name: Python Worker (ruff, mypy, pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install worker dependencies
+        working-directory: worker
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint, type-check, and run unit tests
+        working-directory: worker
+        run: |
+          ruff check app tests
+          mypy app
+          pytest -v
+
+  web:
+    name: Web Console (TypeScript + Vite build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install, lint, and build web app
+        working-directory: web
+        env:
+          VITE_USE_MOCKS: "false"
+          VITE_API_BASE_URL: https://api.example.com
+          VITE_WS_BASE_URL: wss://api.example.com
+        run: |
+          bun install --frozen-lockfile
+          bun run lint
+          bun run build
