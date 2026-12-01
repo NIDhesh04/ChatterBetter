@@ -1,0 +1,88 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: chatterbetter-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-chatterbetter}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-chatterbetter_dev_pw}
+      POSTGRES_DB: ${POSTGRES_DB:-chatterbetter}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-chatterbetter} -d ${POSTGRES_DB:-chatterbetter}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  redis:
+    image: redis:7-alpine
+    container_name: chatterbetter-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: chatterbetter-minio
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-chatterbetter_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-chatterbetter_minio_pw}
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bash",
+          "-c",
+          "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /minio/health/live HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && IFS= read -r status <&3 && [[ \"$$status\" == *\"200\"* ]]",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  minio-init:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: chatterbetter-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    restart: "no"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-chatterbetter_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-chatterbetter_minio_pw}
+      S3_BUCKET: ${S3_BUCKET:-chatterbetter-audio}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mc --config-dir /tmp alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}"
+        mc --config-dir /tmp mb --ignore-existing "local/$${S3_BUCKET}"
+        mc --config-dir /tmp anonymous set none "local/$${S3_BUCKET}"
+        echo "Initialized private bucket: $${S3_BUCKET}"
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+
+networks:
+  default:
+    name: chatterbetter_default
