@@ -239,7 +239,7 @@ func SeedDemoData(ctx context.Context, store *repository.Store, objStorage stora
 		ID:            DemoWebhookEndpointID,
 		TenantID:      DemoTenantID,
 		Url:           "https://hooks.chatterbetter.example/demo-receiver",
-		SigningSecret: "whsec_demo_chatterbetter_secret_8f2a",
+		SigningSecret: "cb_sig_demo_chatterbetter_secret_8f2a",
 		IsActive:      true,
 	}); err != nil {
 		return err

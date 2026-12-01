@@ -74,9 +74,9 @@ func HashAPIKey(secret string) string {
 // MaskWebhookSecret masks a signing secret while preserving its prefix and last 4 chars.
 func MaskWebhookSecret(secret string) string {
 	if len(secret) <= 4 {
-		return "whsec_****"
+		return "cb_sig_****"
 	}
-	return "whsec_****" + secret[len(secret)-4:]
+	return "cb_sig_****" + secret[len(secret)-4:]
 }
 
 // ErrorBody matches CONTRACTS.md Section 1.2 uniform error envelope.

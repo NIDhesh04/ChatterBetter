@@ -180,7 +180,7 @@ func (s *Server) handleCreateWebhookEndpoint(w http.ResponseWriter, r *http.Requ
 		middleware.WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to generate signing secret")
 		return
 	}
-	signingSecret := "whsec_" + secretHex
+	signingSecret := "cb_sig_" + secretHex
 	isActive := true
 	if req.IsActive != nil {
 		isActive = *req.IsActive

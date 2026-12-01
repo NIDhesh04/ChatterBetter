@@ -513,7 +513,7 @@ Sets `revoked_at = now()` in PostgreSQL and deletes the cached entry from Redis.
     {
       "id": "9a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
       "url": "https://hooks.tenant-crm.example/chatterbetter",
-      "signing_secret_masked": "whsec_****8f2a",
+      "signing_secret_masked": "cb_sig_****8f2a",
       "is_active": true,
       "created_at": "2026-12-01T08:30:00.000Z"
     }
@@ -541,8 +541,8 @@ Returns `signing_secret` in plaintext **once** upon creation.
 {
   "id": "9a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
   "url": "https://hooks.tenant-crm.example/chatterbetter",
-  "signing_secret": "whsec_4a8c2e1f9b7d6a5c3e1f0a9b8c7d6e5f8f2a",
-  "signing_secret_masked": "whsec_****8f2a",
+  "signing_secret": "cb_sig_<generated_signing_secret>",
+  "signing_secret_masked": "cb_sig_****8f2a",
   "is_active": true,
   "created_at": "2026-12-01T10:22:00.000Z"
 }
@@ -1292,7 +1292,7 @@ export interface CreateWebhookEndpointRequest {
 }
 
 export interface CreateWebhookEndpointResponse extends WebhookEndpointSummary {
-  signing_secret: string; // Returned once on creation (whsec_...)
+  signing_secret: string; // Returned once on creation (cb_sig_...)
 }
 
 export interface WebhookSignedHeaders {
