@@ -34,7 +34,7 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("OUTBOX_POLL_INTERVAL_MS must be positive, got %d", pollMs)
 	}
 
-	port := getEnv("GATEWAY_PORT", "8080")
+	port := getEnv("GATEWAY_PORT", getEnv("PORT", "8080"))
 	publicURL := strings.TrimRight(getEnv("GATEWAY_PUBLIC_URL", "http://localhost:"+port), "/")
 
 	s3Endpoint := getEnv("S3_ENDPOINT", "http://localhost:9000")

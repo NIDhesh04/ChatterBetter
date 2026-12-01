@@ -80,14 +80,44 @@ func RequestIDAndLogging(baseLogger *slog.Logger) func(http.Handler) http.Handle
 	}
 }
 
-// CORS configures permissive browser headers for the React console (web/).
+// CORS configures browser headers for the React console (web/), supporting "*",
+// a single origin, or a comma-separated allowlist of origins.
 func CORS(allowedOrigin string) func(http.Handler) http.Handler {
-	if strings.TrimSpace(allowedOrigin) == "" {
-		allowedOrigin = "*"
+	var origins []string
+	allowAll := false
+	for _, part := range strings.Split(allowedOrigin, ",") {
+		trimmed := strings.TrimRight(strings.TrimSpace(part), "/")
+		if trimmed == "" {
+			continue
+		}
+		if trimmed == "*" {
+			allowAll = true
+			break
+		}
+		origins = append(origins, trimmed)
 	}
+	if len(origins) == 0 && !allowAll {
+		allowAll = true
+	}
+
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Access-Control-Allow-Origin", allowedOrigin)
+			if allowAll {
+				w.Header().Set("Access-Control-Allow-Origin", "*")
+			} else if len(origins) == 1 {
+				w.Header().Set("Access-Control-Allow-Origin", origins[0])
+				w.Header().Add("Vary", "Origin")
+			} else {
+				reqOrigin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
+				for _, allowed := range origins {
+					if reqOrigin == allowed {
+						w.Header().Set("Access-Control-Allow-Origin", allowed)
+						break
+					}
+				}
+				w.Header().Add("Vary", "Origin")
+			}
+
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-Id")
 			w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After")
